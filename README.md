@@ -455,7 +455,3 @@ You should be able to explain:
 - How CPUs, caches, and compiler optimizations relate to multithreading without assuming a specific hardware implementation.
 
 The three concepts driving these exercises are **atomicity, visibility, and ordering**. The JMM defines the guarantees Java programs can rely on.
-
-## Next: Day 3
-
-Explore `synchronized` internals: object monitors, monitor enter/exit, lock inflation, biased locking history, lightweight versus heavyweight locks, contention, and deadlocks. JVM locking implementations vary by version.
