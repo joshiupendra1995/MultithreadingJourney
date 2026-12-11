@@ -343,12 +343,12 @@ Don't go too deep yet.
 
 By the end of today, you should be able to confidently explain:
 
-- ✅ Why `counter++` is unsafe
-- ✅ The difference between `volatile` and `synchronized`
-- ✅ What a race condition is
-- ✅ What `join()` does
-- ✅ Why thread execution order is unpredictable
-- ✅ Basic thread states
+- Why `counter++` is unsafe
+- The difference between `volatile` and `synchronized`
+- What a race condition is
+- What `join()` does
+- Why thread execution order is unpredictable
+- Basic thread states
 
 # Day 2: Visibility, Atomicity, and Happens-Before
 
