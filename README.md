@@ -455,3 +455,69 @@ You should be able to explain:
 - How CPUs, caches, and compiler optimizations relate to multithreading without assuming a specific hardware implementation.
 
 The three concepts driving these exercises are **atomicity, visibility, and ordering**. The JMM defines the guarantees Java programs can rely on.
+
+# Day 3: Synchronized Internals
+
+## Run the examples
+
+Compile the examples from the repository root with Java 9 or later:
+
+```sh
+javac day-3/*.java
+java -cp day-3 MonitorDemo
+java -cp day-3 MonitorContentionDemo
+java -cp day-3 DeadlockDemo
+java -cp day-3 LockOrderingDemo
+```
+
+## Object monitors and synchronized
+
+Every Java object has an associated monitor. A `synchronized` block acquires the monitor of the specified object, executes its body, and releases the monitor on exit, including when an exception is thrown. An instance synchronized method uses its receiver (`this`); a static synchronized method uses the declaring class's `Class` object. Different lock objects do not protect each other.
+
+[`MonitorDemo`](day-3/MonitorDemo.java) uses one private lock for all accesses to a shared counter. Two workers each increment it 10,000 times, producing `Count: 20000`. It also demonstrates **reentrancy**: a thread can acquire a monitor it already holds, provided it releases it once for each acquisition. The example verifies the monitors held by instance and static synchronized methods with `Thread.holdsLock`.
+
+Unlocking a monitor happens-before a later lock of the same monitor. This ensures both mutual exclusion and visibility when all access to the shared state follows the same locking protocol. `volatile` alone does not provide mutual exclusion.
+
+### Monitor enter and exit
+
+The compiler emits `monitorenter` and `monitorexit` bytecode for synchronized blocks. Synchronized methods instead use the `ACC_SYNCHRONIZED` method flag; the JVM acquires and releases their monitors as part of invocation. Inspect the example with:
+
+```sh
+javap -c -p -v -classpath day-3 MonitorDemo
+```
+
+The bytecode shows the language-level mechanism, not necessarily every optimization used by the JIT at runtime.
+
+## Contention and thread states
+
+[`MonitorContentionDemo`](day-3/MonitorContentionDemo.java) holds a monitor in one thread while a second thread attempts to enter it. The program waits until it observes the contender in `BLOCKED`, then releases the owner so both threads can finish. `BLOCKED` specifically describes waiting to enter an intrinsic monitor; sleeping and waiting for a latch have different thread states.
+
+Contention can reduce throughput or increase latency. Keep critical sections appropriately small, but do not move operations outside a lock if doing so breaks an invariant. `Thread.sleep()` and `CountDownLatch.await()` do not release an already held monitor; `Object.wait()` releases the monitor it is waiting on and reacquires it before returning.
+
+## Lock implementation and history
+
+The JVM may use different implementation strategies for uncontended and contended monitors. Terms such as lightweight locking and lock inflation describe implementation techniques, not Java language guarantees. Exact mechanisms and transitions depend on the JVM and its version; do not assume that every contended acquisition immediately inflates a lock or that a specific object-header layout applies everywhere.
+
+Biased locking was an optimization in older HotSpot releases for locks typically acquired by one thread. It was disabled by default in JDK 15 and later removed in JDK 18. It is historical context, not a feature to rely on in Java 25.
+
+## Deadlocks and prevention
+
+[`DeadlockDemo`](day-3/DeadlockDemo.java) deliberately creates a circular wait: each worker holds one monitor and attempts to acquire the other. It uses `ThreadMXBean.findMonitorDeadlockedThreads()` to detect the deadlock. The workers are daemon threads so the demonstration process can exit after reporting it; production deadlocks can prevent an application from making progress. Monitor acquisition is not interruptible.
+
+[`LockOrderingDemo`](day-3/LockOrderingDemo.java) avoids that cycle by requiring both workers to acquire the same two monitors in the same order. A consistent global lock order is one way to prevent circular waits; it must apply to all code that acquires those locks.
+
+## Assignments
+
+1. Run `MonitorDemo` and explain which monitor protects the counter and why a different lock would not protect it.
+2. Inspect the bytecode and locate `monitorenter`, `monitorexit`, and `ACC_SYNCHRONIZED`.
+3. Run `MonitorContentionDemo` and explain why the contender becomes `BLOCKED` and when it can proceed.
+4. Compare the lock orders in `DeadlockDemo` and `LockOrderingDemo`. Explain why only the first creates a circular wait.
+
+## Day 3 outcome
+
+You should be able to explain:
+
+- Object monitors, synchronized blocks, instance and static synchronized methods, and reentrancy.
+- Monitor acquisition and release, including the associated happens-before guarantee.
+- The difference between Java's synchronization guarantees and JVM-specific locking optimizations.
+- What contention and deadlock are, and how consistent lock ordering can prevent a deadlock.
