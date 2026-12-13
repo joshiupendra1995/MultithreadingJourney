@@ -521,3 +521,100 @@ You should be able to explain:
 - Monitor acquisition and release, including the associated happens-before guarantee.
 - The difference between Java's synchronization guarantees and JVM-specific locking optimizations.
 - What contention and deadlock are, and how consistent lock ordering can prevent a deadlock.
+
+# Day 4: Advanced Locking, Deadlocks, and ReentrantLock
+
+## Recap
+
+| Day | Topic | Key learning |
+| --- | --- | --- |
+| 1 | Race conditions | Shared mutable state can cause lost updates. |
+| 2 | Java Memory Model | Visibility, atomicity, and ordering require appropriate guarantees. |
+| 3 | `synchronized` | Monitors provide mutual exclusion and happens-before relationships. |
+| 4 | Advanced locking | Consider deadlocks, explicit locks, timeouts, fairness, and contention. |
+
+## Run the examples
+
+Compile with JDK 25 from the repository root. Each day's classes are in the default package, so compile and run one day at a time:
+
+```sh
+javac day-4/*.java
+java -cp day-4 BankDeadlockDemo
+java -cp day-4 BankTransferDemo
+java -cp day-4 ReentrantLockDemo
+java -cp day-4 TryLockDemo
+java -cp day-4 FairLockDemo
+java -cp day-4 ReadWriteLockDemo
+java -cp day-4 InventoryReservationDemo
+java -cp day-4 VirtualThreadContentionDemo
+java -cp day-4 Day4Checks
+```
+
+## Deadlocks and lock ordering
+
+Suppose one transaction locks account A then B while another locks B then A. Each can hold one lock and wait indefinitely for the other. The four necessary Coffman conditions are mutual exclusion, hold and wait, no preemption, and circular wait.
+
+[`BankDeadlockDemo`](day-4/BankDeadlockDemo.java) coordinates two transactions to reproduce this cycle and detects it using `ThreadMXBean`. The workers are daemon platform threads, so the default run reports the deadlock and exits. [`BankTransferDemo`](day-4/BankTransferDemo.java) instead locks accounts by unique ascending ID, regardless of transfer direction. With 10,000 in each account, transfers of 5,000 from A to B and 3,000 from B to A finish with 8,000 and 12,000 respectively. The same lock order must be followed everywhere that takes both locks.
+
+## ReentrantLock and timeouts
+
+[`ReentrantLockDemo`](day-4/ReentrantLockDemo.java) protects a 10,000 balance from two competing withdrawals of 7,000. Exactly one succeeds and the final balance is 3,000. Pair every successful `lock()` with `unlock()` in a `finally` block. `ReentrantLock` is reentrant and its successful lock and unlock operations provide monitor-like memory synchronization.
+
+[`TryLockDemo`](day-4/TryLockDemo.java) coordinates an owner and a timed contender: the first attempt times out, then another succeeds after release. Timed `tryLock` is interruptible; only unlock if acquisition succeeded. Timeouts can avoid indefinite waiting if the caller also releases any other locks it holds and handles failure appropriately. They do not automatically eliminate deadlocks.
+
+| Feature | `synchronized` | `ReentrantLock` |
+| --- | --- | --- |
+| Mutual exclusion and reentrancy | Yes | Yes |
+| Release on scope exit | Automatic | Explicit `unlock()` |
+| Timed or interruptible acquisition | No | Yes |
+| Optional fairness policy | No | Yes |
+| Waiting conditions | One intrinsic wait set per monitor | Multiple `Condition` objects |
+| Mechanism | Intrinsic object monitor | Explicit lock, not the object's intrinsic monitor |
+
+Prefer `synchronized` for straightforward critical sections. Choose `ReentrantLock` when timeouts, interruptible acquisition, multiple conditions, or explicit lock management are required. Neither is universally faster.
+
+## Fairness
+
+[`FairLockDemo`](day-4/FairLockDemo.java) shows that the default lock is non-fair and `new ReentrantLock(true)` selects fairness. Under contention, fair locks generally favor the longest-waiting thread; non-fair locks can allow barging. Fairness may reduce starvation risk and increase predictability, but can reduce throughput. It does not guarantee fair thread scheduling or strict FIFO in every circumstance: untimed `tryLock()` can barge even on a fair lock.
+
+## Read-write locks
+
+[`ReadWriteLockDemo`](day-4/ReadWriteLockDemo.java) guards a catalog with a `ReentrantReadWriteLock`: multiple readers can hold its read lock at once, while a writer requires exclusive access. It can help a sufficiently read-heavy, contended workload, but its overhead may outweigh the benefit. Measure the actual workload. Avoid attempting to upgrade from a held read lock to the write lock; `ReentrantReadWriteLock` does not support that upgrade.
+
+## Inventory reservation
+
+[`InventoryReservationDemo`](day-4/InventoryReservationDemo.java) starts with 10 units and five concurrent customers requesting three units each. It uses timed `tryLock` and reports `SUCCESS`, `REJECTED` (insufficient stock), and `TIMED_OUT` separately. The demo holds the lock until the first request times out, then releases the other requests; normally three succeed, one is rejected, and one times out, leaving one unit. The longer attempts also have a finite timeout, so extreme scheduling delays can change the outcomes. Interrupted requests propagate interruption instead of being reported as success.
+
+## Virtual threads and contention
+
+[`VirtualThreadContentionDemo`](day-4/VirtualThreadContentionDemo.java) runs 1,000 virtual-thread tasks for each of three counters (`synchronized`, `ReentrantLock`, and `AtomicInteger`), with 100 increments per task. It warms up, rotates execution order over three measured rounds, and verifies 100,000 increments per counter. Timings include task creation, scheduling, and completion, so this is an illustration, not a rigorous benchmark. Use JMH and multiple JVM forks for performance conclusions.
+
+Java 25 includes [JEP 491](https://openjdk.org/jeps/491), which removes monitor-related virtual-thread pinning in most cases. Other pinning cases, such as blocking while executing native code, remain. Virtual threads make it cheaper to manage many blocking tasks; they do not remove exclusive critical sections, contention, deadlocks, or the need for safe shared state. An atomic operation also contends on shared memory even though it does not use an explicit lock.
+
+## Diagnosing deadlocks
+
+For a platform-thread example, keep the intentionally deadlocked demo available for 30 seconds:
+
+```sh
+java -cp day-4 BankDeadlockDemo --inspect
+```
+
+In another terminal, use the displayed process ID (or find it with `jps -l`) and capture a dump:
+
+```sh
+jcmd <PID> Thread.print -l
+```
+
+Inspect blocked threads, lock ownership, and circular dependencies. For virtual threads, use virtual-thread-aware diagnostics such as `jcmd <PID> Thread.dump_to_file -format=json <file>` and Java Flight Recorder. Traditional thread dumps and `ThreadMXBean` deadlock detection do not cover all virtual-thread deadlocks; a missing report is not proof that there is no deadlock.
+
+## Day 4 outcome
+
+You should be able to explain:
+
+- The four necessary conditions for deadlock, how to investigate one, and how consistent ordering prevents circular waits.
+- When `ReentrantLock`, timed or interruptible acquisition, fairness, and read-write locks are useful.
+- Why unlocking belongs in `finally` and why timed acquisition needs a recovery policy.
+- Why virtual threads do not remove lock contention or deadlock.
+- Why performance depends on workload and should be measured rather than assumed.
+
+More threads do not necessarily mean more throughput: one exclusive critical section still admits only one thread at a time.
