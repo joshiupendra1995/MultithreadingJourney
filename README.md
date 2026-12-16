@@ -618,3 +618,85 @@ You should be able to explain:
 - Why performance depends on workload and should be measured rather than assumed.
 
 More threads do not necessarily mean more throughput: one exclusive critical section still admits only one thread at a time.
+
+# Day 5: Executors, Thread Pools, and Virtual Threads
+
+## Run the examples
+
+Compile with JDK 25 from the repository root:
+
+```sh
+javac day-5/*.java
+java -cp day-5 FixedThreadPoolDemo
+java -cp day-5 CustomThreadPoolDemo
+java -cp day-5 CallerRunsDemo
+java -cp day-5 CpuBoundTask
+java -cp day-5 IoBoundTask
+java -cp day-5 VirtualThreadExecutorDemo
+java -cp day-5 ExecutorComparisonDemo
+java -cp day-5 CustomThreadPoolDemo 20
+java -cp day-5 ExecuteSubmitDemo
+```
+
+The examples use the Java 25 `ExecutorService` try-with-resources support: closing an executor initiates orderly shutdown and waits for submitted tasks to finish. The examples that use `submit` also inspect their returned futures so task failures do not look like successful completion.
+
+## Fixed thread pools
+
+[`FixedThreadPoolDemo`](day-5/FixedThreadPoolDemo.java) submits 10 two-second simulated orders to three reusable workers. Initially up to three can run; the others wait for available workers. In an idealized run, four waves take about eight seconds; scheduling and overhead add variation.
+
+`Executors.newFixedThreadPool(3)` uses a shared unbounded `LinkedBlockingQueue`. If arrivals persistently exceed processing capacity, tasks and their retained data can accumulate, causing high latency and potentially exhausting memory. A fixed number of workers is not the same as a bounded backlog.
+
+## Custom ThreadPoolExecutor and saturation
+
+[`CustomThreadPoolDemo`](day-5/CustomThreadPoolDemo.java) configures two core workers, four maximum workers, a queue capacity of two, a 30-second keep-alive for excess idle workers, and `AbortPolicy`. Its latch holds workers until submission finishes, making the saturation sequence reproducible:
+
+| Tasks | Normal behavior in this example |
+| --- | --- |
+| 1-2 | Create the two core workers. |
+| 3-4 | Enter the bounded queue. |
+| 5-6 | Create workers beyond the core size because the queue is full. |
+| Remaining | Are rejected because the queue and worker capacity are full. |
+
+The default eight-task run accepts six and rejects two. The `20` argument accepts six and rejects fourteen; the demo reports the largest pool size, queue size, completed count, and elapsed time. Each accepted task sleeps for three seconds after submission; the four workers then process six tasks in roughly six seconds. Real systems are not held behind a latch, so task completion and submission timing can change the counts.
+
+In normal operation, `ThreadPoolExecutor` first creates workers up to the core size, then attempts to queue work, then grows toward the maximum when the queue is full, and finally invokes its rejection handler when it cannot accept work or has been shut down. An unbounded queue normally prevents growth beyond the core size. Shutdown rejects new work; `shutdown()` lets accepted work finish, while `shutdownNow()` attempts interruption and returns tasks that never started.
+
+## Rejection policies
+
+| Policy | Behavior |
+| --- | --- |
+| `AbortPolicy` | Throws `RejectedExecutionException`. |
+| `CallerRunsPolicy` | Runs the task on the submitting thread unless the executor is shut down, in which case it discards it. |
+| `DiscardPolicy` | Silently discards the rejected task. |
+| `DiscardOldestPolicy` | Unless shut down, discards the queue head and retries submission. |
+
+[`CallerRunsDemo`](day-5/CallerRunsDemo.java) deliberately fills one worker and one queue slot, then shows the rejected task executing on `main`. This slows submission and can provide backpressure, but can also block an HTTP handler or other latency-sensitive caller. Silent discard policies can lose work; with `submit`, silently discarded tasks can leave callers waiting on futures that never complete. Select a policy and monitoring strategy deliberately.
+
+## CPU-bound and I/O-bound work
+
+[`CpuBoundTask`](day-5/CpuBoundTask.java) computes a sum; its work competes for CPU time. [`IoBoundTask`](day-5/IoBoundTask.java) uses sleep to simulate waiting, during which its platform thread remains occupied. Sleep is not real I/O: evaluate production systems with representative HTTP, database, or other downstream workloads.
+
+For CPU-bound tasks, start sizing around the number of available processors, allowing for other workloads and measurement. For blocking tasks, required concurrency depends on arrival rate, latency, CPU usage, memory, and downstream limits. Load-test and monitor throughput, latency, queue depth, rejection, and resource utilization; there is no universal pool-size formula.
+
+## Virtual thread executor and comparison
+
+[`VirtualThreadExecutorDemo`](day-5/VirtualThreadExecutorDemo.java) submits 10,000 two-second simulated waits to `newVirtualThreadPerTaskExecutor()`, which creates a new virtual thread for each task rather than pooling virtual workers. Sleeping virtual threads can unmount from carriers, allowing waits to overlap. Actual time and capacity depend on the JVM and machine; 10,000 real database calls are still constrained by connections and downstream services.
+
+[`ExecutorComparisonDemo`](day-5/ExecutorComparisonDemo.java) runs 100 one-second simulated waits first on a fixed pool of 10 platform threads, then on virtual threads. Under favorable conditions, expect roughly 10 seconds versus roughly one second plus overhead. These are demonstrations, not guaranteed timings or production benchmarks.
+
+Do not pool virtual threads merely to reuse them: they are designed to be inexpensive, task-scoped threads. Limit access to scarce resources separately, for example with a connection pool, semaphore, or admission control. Virtual threads do not make CPU-bound work faster by themselves or eliminate the need for capacity planning.
+
+## execute versus submit
+
+[`ExecuteSubmitDemo`](day-5/ExecuteSubmitDemo.java) demonstrates that `execute(Runnable)` returns no future; an uncaught task exception can reach the worker thread's uncaught-exception handler. `submit` returns a `Future` and captures task failure, which `get()` reports via `ExecutionException`. `submit` can also return a result or be cancelled. Submitting and ignoring the future can hide failures.
+
+## Day 5 outcome
+
+You should be able to explain:
+
+- How core size, maximum size, and queue capacity determine executor behavior.
+- Why bounded queues and explicit rejection handling matter.
+- How rejection policies affect callers and potential work loss.
+- The difference between `execute` and `submit`, including failure reporting.
+- Why CPU-bound and blocking work require different concurrency strategies.
+- Why virtual threads are usually created per task rather than pooled, and why downstream concurrency still needs limits.
