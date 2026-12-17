@@ -700,3 +700,73 @@ You should be able to explain:
 - The difference between `execute` and `submit`, including failure reporting.
 - Why CPU-bound and blocking work require different concurrency strategies.
 - Why virtual threads are usually created per task rather than pooled, and why downstream concurrency still needs limits.
+
+# Day 6: CompletableFuture, Asynchronous Programming, and Thread Pool Starvation
+
+## Run the examples
+
+Compile the Day 6 sources with JDK 25 from the repository root:
+
+```sh
+javac day-6/*.java
+java -cp day-6 SequentialOrderService
+java -cp day-6 CompletableFutureDemo
+java -cp day-6 CompletableFutureChainingDemo
+java -cp day-6 CompletableFutureExceptionDemo
+java -cp day-6 ThreadPoolStarvationDemo
+java -cp day-6 StarvationFixedDemo
+java -cp day-6 VirtualThreadOrderService
+java -cp day-6 CompletableFutureVirtualDemo
+```
+
+These are standalone simulations of an order-summary workflow, not an HTTP endpoint. The shared [`OrderServices`](day-6/OrderServices.java) simulates independent customer, order, and payment calls with sleeps of one, two, and one and a half seconds respectively. All three aggregation examples print the same summary and elapsed time.
+
+## Sequential and concurrent aggregation
+
+[`SequentialOrderService`](day-6/SequentialOrderService.java) calls each service in turn. Its simulated latency is approximately 4.5 seconds, plus overhead.
+
+[`CompletableFutureDemo`](day-6/CompletableFutureDemo.java) submits all three calls using `supplyAsync` and a three-thread platform pool. `allOf` completes after all supplied futures finish, including on exceptional completion; `join()` then retrieves the results or throws an unchecked `CompletionException`. Under favorable conditions, elapsed time approaches the slowest call, around two seconds. Each sleep still occupies a platform worker: an asynchronous API does not automatically mean non-blocking I/O.
+
+[`VirtualThreadOrderService`](day-6/VirtualThreadOrderService.java) submits the same calls to a virtual-thread-per-task executor and obtains their results with `Future.get()`. It can also finish in approximately two seconds. Virtual threads make large numbers of blocking tasks cheaper to manage; they do not inherently make one request faster or remove downstream capacity limits. Actual timings depend on scheduling and are not benchmark guarantees.
+
+## Completion stages and execution
+
+[`CompletableFutureChainingDemo`](day-6/CompletableFutureChainingDemo.java) uses:
+
+- `thenCompose` for a dependent operation returning a future, flattening `CompletableFuture<CompletableFuture<T>>` into `CompletableFuture<T>`.
+- `thenApply` to transform a completed value.
+- `thenCombine` to combine the results of two independent futures.
+
+Non-async continuations such as `thenApply` may run on a thread completing the previous stage or another caller completing it; they are not guaranteed to use a separate worker. Async variants schedule execution using their supplied executor, or normally the `ForkJoinPool.commonPool()` if none is supplied. `supplyAsync` without an executor also normally uses the common pool; do not assume it is suitable for blocking service calls.
+
+`join()` reports failure with an unchecked `CompletionException`. `get()` reports it with a checked `ExecutionException` and also supports interruption. [`CompletableFutureVirtualDemo`](day-6/CompletableFutureVirtualDemo.java) demonstrates that completion stages can use a virtual-thread executor: these tools can complement each other.
+
+## Handling failures
+
+[`CompletableFutureExceptionDemo`](day-6/CompletableFutureExceptionDemo.java) simulates a failed payment lookup:
+
+- `exceptionally` logs the cause and supplies an explicitly labeled `Payment: UNKNOWN` fallback.
+- `handle` transforms either a successful result or a failure.
+- `whenComplete` observes the outcome and normally preserves it; if its action throws, it can also affect the resulting stage.
+
+An unknown status may be suitable for a read-only summary, but it is not proof of payment and must not be treated as successful authorization or settlement. Choose recovery according to business requirements and surface failures explicitly.
+
+## Thread pool starvation
+
+[`ThreadPoolStarvationDemo`](day-6/ThreadPoolStarvationDemo.java) starts two parent tasks on a two-worker pool. Each submits a child to the same pool, then waits for it. Both workers remain occupied by parents, so neither queued child can run. Timeouts prevent an indefinite hang; a coordination latch keeps both workers occupied until both have timed out, and the queued children are cancelled. Without a timeout or another way to free capacity, the dependency can deadlock.
+
+[`StarvationFixedDemo`](day-6/StarvationFixedDemo.java) uses `thenCompose` to schedule child work without blocking pool workers while awaiting the children. The main thread waits for the results instead. Separate, appropriately sized execution resources can be another solution, but must be managed and bounded according to workload. Blocking inside completion stages or request handlers can exhaust a shared pool even when the API is called asynchronous.
+
+## Practice and interview questions
+
+1. Compare the three aggregation programs and record their elapsed times. Explain why the two concurrent versions can overlap simulated waits.
+2. Run the failure-handling demo. Explain which stages recover and which preserve the failed outcome.
+3. Run both starvation examples. Explain why submitted child tasks cannot start in the first example and why composition permits progress in the second.
+4. Explain `thenApply` versus `thenCompose`, non-async versus async stages, `join()` versus `get()`, and the default executor for `supplyAsync`.
+5. Explain when to use completion-stage composition, virtual threads, or both, and why neither automatically makes a service call non-blocking.
+
+## Day 6 outcome
+
+You should be able to compose independent and dependent tasks, handle failures without disguising critical business errors, reproduce and prevent a pool-starvation dependency, and compare completion stages with virtual-thread execution for blocking workloads.
+
+Asynchronous programming does not automatically mean non-blocking execution, and virtual threads do not automatically make individual operations faster.
